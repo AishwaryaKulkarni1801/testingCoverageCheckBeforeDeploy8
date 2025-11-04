@@ -1,0 +1,146 @@
+name: Deploy Angular to GitHub Pages
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: true
+
+jobs:
+  build-test-deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    
+    steps:
+      # 1. Checkout repository
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # 2. Setup Node.js (latest LTS)
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      # 3. Cache node_modules using actions/cache@v4
+      - name: Cache node_modules
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-node-${{ hashFiles('**/package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-node-
+
+      # 4. Install dependencies using npm ci
+      - name: Install dependencies
+        run: npm ci
+
+      # 5. Run Jest tests and check coverage ≥ 80%
+      - name: Run tests with coverage validation
+        run: |
+          echo "Running Jest tests with coverage..."
+          npm run test -- --coverage --watchAll=false
+          
+          echo "Checking coverage requirements..."
+          
+          # Extract coverage percentages from coverage/lcov.info
+          if [ ! -f "coverage/lcov.info" ]; then
+            echo "❌ Error: Coverage report not found!"
+            exit 1
+          fi
+          
+          # Calculate total coverage from lcov.info
+          STATEMENTS=$(grep -E "LF:" coverage/lcov.info | awk -F: '{hit+=$2; total+=$3} END {if(total>0) printf "%.1f", (hit/total)*100; else print "0"}')
+          BRANCHES=$(grep -E "BRF:" coverage/lcov.info | awk -F: '{hit+=$2; total+=$3} END {if(total>0) printf "%.1f", (hit/total)*100; else print "0"}')
+          FUNCTIONS=$(grep -E "FNF:" coverage/lcov.info | awk -F: '{hit+=$2; total+=$3} END {if(total>0) printf "%.1f", (hit/total)*100; else print "0"}')
+          LINES=$(grep -E "LH:" coverage/lcov.info | awk -F: '{hit+=$2; total+=$3} END {if(total>0) printf "%.1f", (hit/total)*100; else print "0"}')
+          
+          # Calculate average coverage
+          TOTAL_COVERAGE=$(echo "$STATEMENTS $BRANCHES $FUNCTIONS $LINES" | awk '{total=0; count=0; for(i=1;i<=NF;i++) if($i!="") {total+=$i; count++}} END {if(count>0) printf "%.1f", total/count; else print "0"}')
+          
+          echo "📊 Coverage Summary:"
+          echo "   Statements: ${STATEMENTS}%"
+          echo "   Branches: ${BRANCHES}%"
+          echo "   Functions: ${FUNCTIONS}%"
+          echo "   Lines: ${LINES}%"
+          echo "   Total Average: ${TOTAL_COVERAGE}%"
+          
+          # Check if coverage meets requirement (≥ 80%)
+          if (( $(echo "$TOTAL_COVERAGE >= 80" | bc -l) )); then
+            echo "✅ Coverage requirement met: ${TOTAL_COVERAGE}% ≥ 80%"
+          else
+            echo "❌ Coverage requirement not met: ${TOTAL_COVERAGE}% < 80%"
+            echo "❌ Deployment cancelled due to insufficient test coverage!"
+            exit 1
+          fi
+          
+          # Check for test failures
+          if [ $? -eq 0 ]; then
+            echo "✅ All tests passed successfully!"
+          else
+            echo "❌ Test suite failures detected!"
+            echo "❌ Deployment cancelled due to test failures!"
+            exit 1
+          fi
+
+      # 6. Build project (Angular with dynamic project detection)
+      - name: Build Angular project
+        run: |
+          echo "Building Angular project..."
+          PROJECT_NAME=$(jq -r '.projects | keys[0]' angular.json)
+          echo "Detected Angular project: $PROJECT_NAME"
+          
+          # Build with base-href for GitHub Pages
+          npm run build -- --base-href '/testingCoverageCheckBeforeDeploy8/'
+          
+          # Verify build output
+          OUTPUT_PATH=$(jq -r ".projects.\"$PROJECT_NAME\".architect.build.options.outputPath" angular.json)
+          echo "Build output path: $OUTPUT_PATH"
+          
+          if [ ! -d "$OUTPUT_PATH" ]; then
+            echo "❌ Error: Build output directory not found!"
+            exit 1
+          fi
+          
+          echo "✅ Build completed successfully!"
+          ls -la "$OUTPUT_PATH"
+
+      # 7. Copy index.html → 404.html (fix SPA routing for Angular)
+      - name: Fix SPA routing for GitHub Pages
+        run: |
+          OUTPUT_PATH=$(jq -r '.projects | to_entries[0].value.architect.build.options.outputPath' angular.json)
+          cp "$OUTPUT_PATH/index.html" "$OUTPUT_PATH/404.html"
+          echo "✅ Created 404.html for SPA routing support"
+
+      # 8. Configure GitHub Pages
+      - name: Configure Pages
+        uses: actions/configure-pages@v4
+
+      # 9. Upload artifact (build output)
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./dist/testing-coverage-check-before-deploy8
+
+      # 10. Deploy using actions/deploy-pages@v4
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      # Print deployed GitHub Pages URL
+      - name: Display deployment URL
+        run: |
+          echo "🚀 Deployment completed successfully!"
+          echo "📱 Your Angular app is now live at: ${{ steps.deployment.outputs.page_url }}"
+          echo "🔗 Direct link: https://aishwaryakulkarni1801.github.io/testingCoverageCheckBeforeDeploy8/"
